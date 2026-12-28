@@ -16,6 +16,11 @@ on:
 
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
+    inputs:
+      force:
+        description: "强制重新生成当日数据（忽略已存在的当日文件）"
+        type: boolean
+        default: false
 
 # Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages
 permissions:
@@ -30,43 +35,76 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # 门控：不拉取代码，通过 GitHub API 判断当日数据是否已生成；已生成则后续 job 均不启动
+  gate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.check_file.outputs.run }}
+    steps:
+      - name: Check if today's daily file exists
+        id: check_file
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_RUN: ${{ github.event.inputs.force }}
+        run: |
+          if [ "${FORCE_RUN}" = "true" ]; then
+            echo "force=true：跳过门控判断，强制运行"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          FILE_PATH="daily/$(TZ='Asia/Shanghai' date +%Y%m%d).md"
+          CODE=$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/contents/${FILE_PATH}?ref=${GITHUB_SHA}")
+          case "${CODE}" in
+            200)
+              echo "当日文件已存在: ${FILE_PATH}，跳过生成与部署"
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              ;;
+            404)
+              echo "当日文件不存在: ${FILE_PATH}，开始生成"
+              echo "run=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::GitHub API 查询 ${FILE_PATH} 返回 HTTP ${CODE}"
+              exit 1
+              ;;
+          esac
+
   # Build job
   check:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     env:
       LARK_TOKEN: ${{ secrets.LARK_TOKEN }}
       LARK_SECRET: ${{ secrets.LARK_SECRET }}
-    outputs:
-      file_exists: ${{ steps.check_file.outputs.file_exists }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Check if daily file exists
-        id: check_file
-        run: |
-          DAILY_DAY_PATH="daily/$(TZ='Asia/Shanghai' date +%Y%m%d).md"
-          if [ -f "$DAILY_DAY_PATH" ]; then
-            echo "file_exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "file_exists=false" >> "$GITHUB_OUTPUT"
-          fi
+        uses: actions/checkout@v7
+        with:
+          # 拉取 tags，归档逻辑据此判断上月 tag 是否已存在
+          fetch-tags: true
 
       - name: Setup Pages
-        if: steps.check_file.outputs.file_exists == 'false'
         uses: actions/configure-pages@v6
 
-      - name: Install whois
-        if: steps.check_file.outputs.file_exists == 'false'
-        run: sudo apt update && sudo apt install -y whois
+      - name: Install predeldomain
+        run: pip install git+https://github.com/jetsung/predeldomain.git
+
+      # 先归档（上月建 tag + 删除上月文件），再采集当日数据；归档仅在 main 执行
+      - name: Archive last month
+        if: github.ref == 'refs/heads/main'
+        run: bash sync.sh archive
 
       - name: Run check domain
-        if: steps.check_file.outputs.file_exists == 'false'
         run: bash sync.sh
 
       - name: Commit changes
-        if: steps.check_file.outputs.file_exists == 'false'
-        uses: EndBug/add-and-commit@v10
+        uses: EndBug/add-and-commit@v11
         with:
           author_name: "github-actions[bot]"
           author_email: "github-actions[bot]@users.noreply.github.com"
@@ -74,31 +112,30 @@ jobs:
           add: '.'
 
       - name: Push changes
-        if: steps.check_file.outputs.file_exists == 'false'
         uses: ad-m/github-push-action@master
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           branch: ${{ github.ref }}
+          # 与分支提交同一次原子推送，保证"tag 已存在 = 上月已清理"成立
+          tags: true
 
       - name: Build with Jekyll
-        if: steps.check_file.outputs.file_exists == 'false'
         uses: actions/jekyll-build-pages@v1
         with:
           source: ./daily
           destination: ./_site
 
       - name: Upload artifact
-        if: steps.check_file.outputs.file_exists == 'false'
         uses: actions/upload-pages-artifact@v5
 
   # Deployment job
   deploy:
-    if: github.ref == 'refs/heads/main' && needs.check.outputs.file_exists == 'false' && success()
+    if: needs.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && success()
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
-    needs: check
+    needs: [gate, check]
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
