@@ -82,6 +82,8 @@ jobs:
     env:
       LARK_TOKEN: ${{ secrets.LARK_TOKEN }}
       LARK_SECRET: ${{ secrets.LARK_SECRET }}
+      # predeldomain 预删除列表下载的 CDN 前缀（直连失败后回退），需 predeldomain 支持 CDN 的版本
+      CDN: ${{ vars.CDN }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
