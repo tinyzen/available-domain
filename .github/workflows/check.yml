@@ -101,14 +101,18 @@ jobs:
           # 拉取 tags，归档逻辑据此判断上月 tag 是否已存在
           fetch-tags: true
 
-      - name: Setup Pages
-        uses: actions/configure-pages@v6
-
       - name: Install predeldomain
         run: pip install git+https://github.com/jetsung/predeldomain.git
 
       - name: Install push dependencies
         run: pip install "ipush>=1.0" requests markdown2
+
+      # 归档创建附注 tag 需要提交者身份（checkout 默认未配置）
+      - name: Configure git identity
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
 
       # 先归档（上月建 tag + 删除上月文件），再采集当日数据；归档仅在 main 执行
       - name: Archive last month
@@ -138,6 +142,10 @@ jobs:
           branch: ${{ github.ref }}
           # 与分支提交同一次原子推送，保证"tag 已存在 = 上月已清理"成立
           tags: true
+
+      # Pages 配置只在构建部署前需要，放在生成、推送之后，避免早期失败时浪费耗时
+      - name: Setup Pages
+        uses: actions/configure-pages@v6
 
       - name: Build with Jekyll
         uses: actions/jekyll-build-pages@v1
