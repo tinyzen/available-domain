@@ -91,6 +91,34 @@ update_log() {
   sed -i 's/$/   /' "${log_files[@]}"
 }
 
+# 收集每次查询的可注册结果（predeldomain 的 {suffix}_{日期}_available.log 会被下一次调用覆盖）
+collect_available() {
+  local suffix="$1"
+  local src="${suffix}_${DATE_2}_available.log"
+  local acc="${suffix}_${DATE_2}_available.tmp"
+
+  if [[ -f "$src" ]]; then
+    cat "$src" >> "$acc"
+    rm -f "$src"
+  fi
+}
+
+# 合并各模式的可注册结果，输出完整的 {suffix}_{日期}_available.log 供推送脚本读取
+finalize_available() {
+  local suffix tmp dst
+
+  for suffix in cn top; do
+    tmp="${suffix}_${DATE_2}_available.tmp"
+    dst="${suffix}_${DATE_2}_available.log"
+    if [[ -f "$tmp" ]]; then
+      LC_ALL=C sort -u "$tmp" > "$dst"
+      rm -f "$tmp"
+    else
+      : > "$dst"
+    fi
+  done
+}
+
 progress() {
   if [[ -d "$LOG_DIR" ]]; then
     rm -rf "$LOG_DIR"
@@ -103,24 +131,30 @@ progress() {
   rm -f "${DAILY_PATH}/next.cn.md" "${DAILY_PATH}/next.top.md"
 
   check_cn_3_1
+  collect_available "cn"
   update_log
   update_today "cn"
   update_next "cn"
 
   check_cn_4_3
+  collect_available "cn"
   update_log
   update_today "cn"
   update_next "cn"
 
   check_top_3_1
+  collect_available "top"
   update_log
   update_today "top"
   update_next "top"
 
   check_top_4_3
+  collect_available "top"
   update_log
   update_today "top"
   update_next "top"
+
+  finalize_available
 
   [[ -f "$DAILY_DAY_PATH.cn.md" ]] || touch "$DAILY_DAY_PATH.cn.md"
   [[ -f "$DAILY_DAY_PATH.top.md" ]] || touch "$DAILY_DAY_PATH.top.md"
@@ -135,6 +169,21 @@ progress() {
       -e "/明天以后过期/c\## 明天以后过期\n>" "${next_files[@]}"
   fi
 
+}
+
+push_available() {
+  local files=("${LOG_DIR}"/*_available.log)
+  local status=0
+
+  if [[ ${#files[@]} -eq 0 ]]; then
+    echo "错误: 未找到可注册结果文件，请先运行 bash sync.sh generate" >&2
+    exit 1
+  fi
+
+  python3 "$(pwd)/push.py" "${files[@]}" || status=$?
+  python3 "$(pwd)/publish_wordpress.py" "$DATE_1" || status=$?
+
+  return "$status"
 }
 
 # 归档上月 daily 数据：以 tag 是否存在作为"上月是否已清理"的判据
@@ -173,13 +222,14 @@ archive_last_month() {
 
 usage() {
   cat <<'EOF'
-用法: sync.sh [generate|archive]
+用法: sync.sh [generate|archive|push]
 
   generate  采集并生成当日 daily 数据（默认）
   archive   将上月 daily 数据创建为 YYYY.MM tag 并删除上月文件（不提交、不推送）
+  push      读取当日可注册结果并通过 ipush 推送，同时把当前任务生成的文章发布到 WordPress（未配置的渠道跳过）
 
 环境变量:
-  DRY_RUN=1  archive 仅打印将要执行的操作，不实际建 tag 与删除
+  DRY_RUN=1  archive 仅打印将要执行的操作；push 仅打印将要发送的消息与文章预览
 EOF
 }
 
@@ -192,6 +242,10 @@ main() {
       ;;
     archive)
       archive_last_month
+      return 0
+      ;;
+    push)
+      push_available || return 1
       return 0
       ;;
     *)

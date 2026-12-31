@@ -12,6 +12,8 @@ on:
     paths:
       - .github/workflows/check.yml
       - sync.sh
+      - push.py
+      - publish_wordpress.py
       - template.md
 
   # Allows you to run this workflow manually from the Actions tab
@@ -82,6 +84,14 @@ jobs:
     env:
       LARK_TOKEN: ${{ secrets.LARK_TOKEN }}
       LARK_SECRET: ${{ secrets.LARK_SECRET }}
+      # ipush 推送平台（注册名，逗号分隔）；留空默认 lark
+      PUSH_PROVIDER: ${{ vars.PUSH_PROVIDER }}
+      # WordPress 发布（可选；未设置时跳过）
+      WORDPRESS_URL: ${{ secrets.WORDPRESS_URL }}
+      WORDPRESS_USERNAME: ${{ secrets.WORDPRESS_USERNAME }}
+      WORDPRESS_APP_PASSWORD: ${{ secrets.WORDPRESS_APP_PASSWORD }}
+      WORDPRESS_CATEGORY_ID: ${{ vars.WORDPRESS_CATEGORY_ID }}
+      WORDPRESS_TAG_IDS: ${{ vars.WORDPRESS_TAG_IDS }}
       # predeldomain 预删除列表下载的 CDN 前缀（直连失败后回退），需 predeldomain 支持 CDN 的版本
       CDN: ${{ vars.CDN }}
     steps:
@@ -97,6 +107,9 @@ jobs:
       - name: Install predeldomain
         run: pip install git+https://github.com/jetsung/predeldomain.git
 
+      - name: Install push dependencies
+        run: pip install "ipush>=1.0" requests markdown2
+
       # 先归档（上月建 tag + 删除上月文件），再采集当日数据；归档仅在 main 执行
       - name: Archive last month
         if: github.ref == 'refs/heads/main'
@@ -104,6 +117,11 @@ jobs:
 
       - name: Run check domain
         run: bash sync.sh
+
+      # 通过 ipush 推送并把当日文章发布到 WordPress；任一渠道失败不影响后续提交与部署
+      - name: Push and publish
+        continue-on-error: true
+        run: bash sync.sh push
 
       - name: Commit changes
         uses: EndBug/add-and-commit@v11
